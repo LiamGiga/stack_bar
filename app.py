@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-import textwrap
 import uuid
 from copy import deepcopy
 from html import escape
@@ -223,95 +222,10 @@ def contrasting_text(hex_color: str) -> str:
     return "#172033" if luminance > 0.42 else "#FFFFFF"
 
 
-def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
-    """Build one wrapped colour-key group per bar and return the tallest group."""
-    groups = []
-    tallest_group = 0
-    line_height = 17
-    item_gap = 8
-
-    for bar in data["bars"]:
-        items = []
-        group_height = 0
-        longest_line = 0
-        for segment in bar["segments"]:
-            label = segment["label"].strip() or "Untitled segment"
-            lines = textwrap.wrap(
-                label,
-                width=24,
-                break_long_words=True,
-                break_on_hyphens=False,
-            ) or ["Untitled segment"]
-            longest_line = max(longest_line, *(len(line) for line in lines))
-            items.append(
-                {
-                    "text": "<br>".join(escape(line) for line in lines),
-                    "color": segment["color"],
-                    "y_offset": group_height,
-                    "line_count": len(lines),
-                }
-            )
-            group_height += len(lines) * line_height + item_gap
-
-        group_height = max(0, group_height - item_gap)
-        groups.append(
-            {
-                "bar_name": bar["label"].strip() or "Untitled bar",
-                "items": items,
-                "width": min(220, max(72, longest_line * 6.6 + 30)),
-            }
-        )
-        tallest_group = max(tallest_group, group_height)
-
-    return groups, tallest_group
-
-
-def add_grouped_legends(figure: go.Figure, groups: list[dict], start_offset: int) -> None:
-    """Place each segment key directly beneath its own bar."""
-    for group in groups:
-        swatch_offset = -group["width"] / 2
-        for item in group["items"]:
-            yshift = -(start_offset + item["y_offset"])
-            figure.add_annotation(
-                x=group["bar_name"],
-                y=0,
-                xref="x",
-                yref="paper",
-                text="■",
-                showarrow=False,
-                xanchor="left",
-                yanchor="top",
-                xshift=swatch_offset,
-                yshift=yshift,
-                font=dict(size=12, color=item["color"]),
-                name="Grouped legend swatch",
-            )
-            figure.add_annotation(
-                x=group["bar_name"],
-                y=0,
-                xref="x",
-                yref="paper",
-                text=item["text"],
-                showarrow=False,
-                xanchor="left",
-                yanchor="top",
-                xshift=swatch_offset + 19,
-                yshift=yshift,
-                align="left",
-                font=dict(size=11, color="#344054"),
-                name="Grouped legend label",
-            )
-
-
 def build_figure(data: dict, settings: dict, height: int = 560, transparent: bool = False) -> go.Figure:
     figure = go.Figure()
     vertical = settings["orientation"] == "Vertical"
     ladder = settings.get("chart_mode", "Stacked bars") == "Cost ladder"
-    grouped_legend = bool(settings["show_legend"] and vertical)
-    legend_groups, tallest_legend_group = (
-        prepare_grouped_legends(data) if grouped_legend else ([], 0)
-    )
-    legend_start = 50 + (24 if settings["x_axis_title"].strip() else 0)
     seen_labels: set[str] = set()
     totals = []
     running_total = 0.0
@@ -372,11 +286,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
             common = dict(
                 name=legend_name,
                 legendgroup=legend_name,
-                showlegend=bool(
-                    settings["show_legend"]
-                    and not grouped_legend
-                    and legend_name not in seen_labels
-                ),
+                showlegend=bool(settings["show_legend"] and legend_name not in seen_labels),
                 marker_color=segment["color"],
                 text=[value_label],
                 textposition="inside",
@@ -435,13 +345,9 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
         fixedrange=True,
     )
     background = "rgba(0,0,0,0)" if transparent else "#FFFFFF"
-    if grouped_legend:
-        bottom_margin = legend_start + tallest_legend_group + 28
-    else:
-        bottom_margin = 122 if settings["show_legend"] else 76
+    bottom_margin = 122 if settings["show_legend"] else 76
     figure.update_layout(
         barmode="overlay" if ladder else "stack",
-        showlegend=bool(settings["show_legend"] and not grouped_legend),
         bargap=float(settings["bar_gap"]),
         height=height,
         title=dict(text=title_text, x=0.035, y=0.94, xanchor="left", yanchor="top"),
@@ -484,9 +390,6 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     else:
         figure.update_xaxes(range=[0, largest_total * 1.28 if largest_total else 1])
         figure.update_yaxes(showgrid=False, autorange="reversed")
-
-    if grouped_legend:
-        add_grouped_legends(figure, legend_groups, legend_start)
     return figure
 
 
@@ -755,8 +658,6 @@ with settings_column:
     st.toggle("Segment values", key="show_values")
     st.toggle("Show totals", key="show_totals")
     st.toggle("Legend", key="show_legend")
-    if st.session_state.orientation == "Vertical":
-        st.caption("Each bar has its own colour-key group underneath it.")
     st.toggle("Gridlines", key="show_grid")
     st.toggle(
         "Ladder connectors",
