@@ -18,7 +18,7 @@ from psycopg.types.json import Json
 
 
 st.set_page_config(
-    page_title="Stack Studio — Cost Ladder & Stacked Bar Builder",
+    page_title="Cost Ladder & Stacked Bar Builder",
     page_icon="assets/stack-studio-icon.png",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -102,6 +102,10 @@ def segment_color_key(segment_id: str) -> str:
     return f"segment_color_{segment_id}"
 
 
+def segment_description_key(segment_id: str) -> str:
+    return f"segment_description_{segment_id}"
+
+
 def ensure_state() -> None:
     if "chart_data" not in st.session_state:
         st.session_state.chart_data = deepcopy(DEFAULT_DATA)
@@ -112,6 +116,8 @@ def ensure_state() -> None:
         st.session_state.active_chart_id = None
     if "save_chart_name" not in st.session_state:
         st.session_state.save_chart_name = st.session_state.chart_title
+    if "show_chart_setup" not in st.session_state:
+        st.session_state.show_chart_setup = True
 
 
 def sync_data_from_widgets() -> None:
@@ -128,10 +134,19 @@ def sync_data_from_widgets() -> None:
             segment["color"] = st.session_state.get(
                 segment_color_key(segment["id"]), segment["color"]
             )
+            segment["description"] = st.session_state.get(
+                segment_description_key(segment["id"]), segment.get("description", "")
+            )
 
 
 def clear_data_widget_keys() -> None:
-    prefixes = ("bar_label_", "segment_label_", "segment_value_", "segment_color_")
+    prefixes = (
+        "bar_label_",
+        "segment_label_",
+        "segment_value_",
+        "segment_color_",
+        "segment_description_",
+    )
     for key in list(st.session_state.keys()):
         if key.startswith(prefixes):
             del st.session_state[key]
@@ -143,6 +158,7 @@ def clear_bar_widget_keys(bar: dict) -> None:
         st.session_state.pop(segment_label_key(segment["id"]), None)
         st.session_state.pop(segment_value_key(segment["id"]), None)
         st.session_state.pop(segment_color_key(segment["id"]), None)
+        st.session_state.pop(segment_description_key(segment["id"]), None)
 
 
 def add_bar() -> None:
@@ -158,6 +174,7 @@ def add_bar() -> None:
                     "label": "Segment 1",
                     "value": 10.0,
                     "color": PALETTE[count % len(PALETTE)],
+                    "description": "",
                 }
             ],
         }
@@ -185,6 +202,7 @@ def add_segment(bar_id: str) -> None:
             "label": f"Segment {count + 1}",
             "value": 10.0,
             "color": PALETTE[(count + 2) % len(PALETTE)],
+            "description": "",
         }
     )
 
@@ -199,7 +217,15 @@ def delete_segment(bar_id: str, segment_id: str) -> None:
         st.session_state.pop(segment_label_key(segment_id), None)
         st.session_state.pop(segment_value_key(segment_id), None)
         st.session_state.pop(segment_color_key(segment_id), None)
+        st.session_state.pop(segment_description_key(segment_id), None)
         bar["segments"] = [seg for seg in bar["segments"] if seg["id"] != segment_id]
+
+
+def limit_description_lines(segment_id: str) -> None:
+    """Keep the optional legend description to two user-editable lines."""
+    key = segment_description_key(segment_id)
+    value = st.session_state.get(key, "")
+    st.session_state[key] = "\n".join(value.splitlines()[:2])
 
 
 def move_segment(bar_id: str, segment_id: str, direction: str) -> None:
@@ -439,7 +465,7 @@ def contrasting_text(hex_color: str) -> str:
 
 
 def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
-    """Build one wrapped colour-key group per bar and return the tallest group."""
+    """Build one colour-key group per bar with optional two-line descriptions."""
     groups = []
     tallest_group = 0
     line_height = 17
@@ -451,17 +477,32 @@ def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
         longest_line = 0
         for segment in reversed(bar["segments"]):
             label = segment["label"].strip() or "Untitled segment"
-            lines = [label]
-            longest_line = max(longest_line, *(len(line) for line in lines))
+            description_lines = [
+                line.strip()
+                for line in segment.get("description", "").splitlines()[:2]
+                if line.strip()
+            ]
+            longest_line = max(
+                longest_line,
+                len(label),
+                *(len(line) for line in description_lines),
+            )
+            legend_text = escape(label)
+            if description_lines:
+                description_text = "<br>".join(escape(line) for line in description_lines)
+                legend_text += (
+                    '<br><span style="font-size:10px;color:#667085">'
+                    f"{description_text}</span>"
+                )
             items.append(
                 {
-                    "text": "<br>".join(escape(line) for line in lines),
+                    "text": legend_text,
                     "color": segment["color"],
                     "y_offset": group_height,
-                    "line_count": len(lines),
+                    "line_count": 1 + len(description_lines),
                 }
             )
-            group_height += len(lines) * line_height + item_gap
+            group_height += (1 + len(description_lines)) * line_height + item_gap
 
         group_height = max(0, group_height - item_gap)
         groups.append(
@@ -731,6 +772,7 @@ def chart_as_csv(data: dict, settings: dict) -> bytes:
                     "Bar": bar["label"],
                     "Segment order": segment_index,
                     "Segment": segment["label"],
+                    "Legend description": segment.get("description", ""),
                     "Value": segment["value"],
                     "Colour": segment["color"],
                     "Bar start": bar_start,
@@ -862,13 +904,13 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     border-color: var(--line) !important;
     border-radius: 9px !important;
 }
-.stTextInput input, .stNumberInput input, div[data-baseweb="select"] > div {
+.stTextInput input, .stNumberInput input, .stTextArea textarea, div[data-baseweb="select"] > div {
     min-height: 42px;
     border-color: #CBD5E1 !important;
     border-radius: 6px !important;
     background-color: #FFFFFF;
 }
-.stTextInput input:focus, .stNumberInput input:focus {
+.stTextInput input:focus, .stNumberInput input:focus, .stTextArea textarea:focus {
     border-color: var(--accent) !important;
     box-shadow: 0 0 0 2px rgba(0, 100, 230, 0.14) !important;
 }
@@ -929,53 +971,45 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
 ensure_state()
 sync_data_from_widgets()
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
-st.markdown(
-    """
-    <div class="app-header">
-        <div class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></div>
-        <div>
-            <div class="brand-name">Stack Studio</div>
-            <div class="brand-subtitle">Stacked bar & cost ladder builder</div>
-        </div>
-        <div class="live-badge"><span class="live-dot"></span>Live workspace</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+st.toggle("Show chart setup", key="show_chart_setup")
 
-settings_column, preview_column, export_column = st.columns([0.92, 2.35, 0.94], gap="large")
+if st.session_state.show_chart_setup:
+    settings_column, preview_column, export_column = st.columns([0.92, 2.35, 0.94], gap="large")
+else:
+    preview_column, export_column = st.columns([3.27, 0.94], gap="large")
 
-with settings_column:
-    st.markdown('<div class="section-kicker">Chart setup</div>', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">Words, units & layout</div>', unsafe_allow_html=True)
-    st.text_input("Chart title", key="chart_title", placeholder="Development cost ladder")
-    st.text_input("Subtitle", key="chart_subtitle", placeholder="Optional context")
-    st.radio("Chart type", ["Cost ladder", "Stacked bars"], key="chart_mode", horizontal=True)
-    if st.session_state.chart_mode == "Cost ladder":
-        st.caption("Each step starts at the previous running total.")
-    st.text_input("Horizontal axis title", key="x_axis_title", placeholder="Optional")
-    st.text_input("Value axis title", key="y_axis_title", placeholder="Cost")
-    prefix_column, suffix_column = st.columns(2)
-    prefix_column.text_input("Prefix", key="unit_prefix", help="For example: $ or HK$")
-    suffix_column.text_input("Suffix", key="unit_suffix", help="For example: M, % or units")
-    st.select_slider("Decimal places", options=[0, 1, 2, 3], key="decimal_places")
-    st.radio("Bar direction", ["Vertical", "Horizontal"], key="orientation", horizontal=True)
-    st.slider("Space between bars", min_value=0.05, max_value=0.65, step=0.01, key="bar_gap")
-    st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
-    st.toggle("Segment values", key="show_values")
-    st.toggle("Show totals", key="show_totals")
-    st.toggle("Legend", key="show_legend")
-    if st.session_state.orientation == "Vertical":
-        st.caption("Each bar has its own colour-key group underneath it.")
-    st.toggle("Gridlines", key="show_grid")
-    st.toggle(
-        "Ladder connectors",
-        key="show_connectors",
-        disabled=st.session_state.chart_mode != "Cost ladder",
-    )
-    st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
-    st.button("Reset to the example", use_container_width=True, on_click=reset_example)
-    st.caption("Reset replaces the current chart with the three-step cost-ladder example.")
+if st.session_state.show_chart_setup:
+    with settings_column:
+        st.markdown('<div class="section-kicker">Chart setup</div>', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Words, units & layout</div>', unsafe_allow_html=True)
+        st.text_input("Chart title", key="chart_title", placeholder="Development cost ladder")
+        st.text_input("Subtitle", key="chart_subtitle", placeholder="Optional context")
+        st.radio("Chart type", ["Cost ladder", "Stacked bars"], key="chart_mode", horizontal=True)
+        if st.session_state.chart_mode == "Cost ladder":
+            st.caption("Each step starts at the previous running total.")
+        st.text_input("Horizontal axis title", key="x_axis_title", placeholder="Optional")
+        st.text_input("Value axis title", key="y_axis_title", placeholder="Cost")
+        prefix_column, suffix_column = st.columns(2)
+        prefix_column.text_input("Prefix", key="unit_prefix", help="For example: $ or HK$")
+        suffix_column.text_input("Suffix", key="unit_suffix", help="For example: M, % or units")
+        st.select_slider("Decimal places", options=[0, 1, 2, 3], key="decimal_places")
+        st.radio("Bar direction", ["Vertical", "Horizontal"], key="orientation", horizontal=True)
+        st.slider("Space between bars", min_value=0.05, max_value=0.65, step=0.01, key="bar_gap")
+        st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
+        st.toggle("Segment values", key="show_values")
+        st.toggle("Show totals", key="show_totals")
+        st.toggle("Legend", key="show_legend")
+        if st.session_state.orientation == "Vertical":
+            st.caption("Each bar has its own colour-key group underneath it.")
+        st.toggle("Gridlines", key="show_grid")
+        st.toggle(
+            "Ladder connectors",
+            key="show_connectors",
+            disabled=st.session_state.chart_mode != "Cost ladder",
+        )
+        st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
+        st.button("Reset to the example", use_container_width=True, on_click=reset_example)
+        st.caption("Reset replaces the current chart with the three-step cost-ladder example.")
 
 settings = get_settings()
 current_data = deepcopy(st.session_state.chart_data)
@@ -1097,6 +1131,18 @@ with preview_column:
                     disabled=segment_count == 1,
                     on_click=delete_segment,
                     args=(bar["id"], segment["id"]),
+                )
+                st.text_area(
+                    "Legend description",
+                    value=segment.get("description", ""),
+                    key=segment_description_key(segment["id"]),
+                    placeholder="Optional legend description — up to two lines",
+                    help="Appears beneath the segment name in the legend. Press Enter for a second line.",
+                    height=68,
+                    max_chars=160,
+                    label_visibility="collapsed",
+                    on_change=limit_description_lines,
+                    args=(segment["id"],),
                 )
             bar_total = sum(float(segment["value"]) for segment in bar["segments"])
             editor_running_total += bar_total
