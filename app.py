@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import textwrap
 import uuid
 from copy import deepcopy
 from html import escape
@@ -452,12 +451,7 @@ def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
         longest_line = 0
         for segment in reversed(bar["segments"]):
             label = segment["label"].strip() or "Untitled segment"
-            lines = textwrap.wrap(
-                label,
-                width=24,
-                break_long_words=True,
-                break_on_hyphens=False,
-            ) or ["Untitled segment"]
+            lines = [label]
             longest_line = max(longest_line, *(len(line) for line in lines))
             items.append(
                 {
