@@ -203,6 +203,23 @@ def delete_segment(bar_id: str, segment_id: str) -> None:
         bar["segments"] = [seg for seg in bar["segments"] if seg["id"] != segment_id]
 
 
+def move_segment(bar_id: str, segment_id: str, direction: str) -> None:
+    """Move a segment up or down in the chart's visual stacking order."""
+    sync_data_from_widgets()
+    bar = next(bar for bar in st.session_state.chart_data["bars"] if bar["id"] == bar_id)
+    segments = bar["segments"]
+    current_index = next(
+        index for index, segment in enumerate(segments) if segment["id"] == segment_id
+    )
+    # Data is stored bottom-to-top; the editor displays it top-to-bottom.
+    target_index = current_index + 1 if direction == "up" else current_index - 1
+    if 0 <= target_index < len(segments):
+        segments[current_index], segments[target_index] = (
+            segments[target_index],
+            segments[current_index],
+        )
+
+
 def reset_example() -> None:
     clear_data_widget_keys()
     st.session_state.chart_data = deepcopy(DEFAULT_DATA)
@@ -1003,8 +1020,8 @@ with preview_column:
         st.markdown('<div class="section-title">Bars & segments</div>', unsafe_allow_html=True)
     add_bar_column.button("+ Add bar", type="primary", use_container_width=True, on_click=add_bar)
     st.caption(
-        "Each row is one coloured increment. In ladder mode, steps accumulate from left to right. "
-        "Values must be zero or greater."
+        "Rows follow the chart from top to bottom. Use the arrow buttons to change the stacking "
+        "order; the legend updates with them. Values must be zero or greater."
     )
 
     editor_running_total = 0.0
@@ -1030,11 +1047,14 @@ with preview_column:
                 args=(bar["id"],),
             )
             st.markdown(
-                '<div class="segment-row-label">Colour &nbsp; / &nbsp; Segment name &nbsp; / &nbsp; Value</div>',
+                '<div class="segment-row-label">Colour &nbsp; / &nbsp; Segment name &nbsp; / &nbsp; Value &nbsp; / &nbsp; Reorder</div>',
                 unsafe_allow_html=True,
             )
-            for segment in bar["segments"]:
-                colour_column, name_column, value_column, remove_column = st.columns([0.65, 1.85, 1.05, 0.72])
+            segment_count = len(bar["segments"])
+            for visual_index, segment in enumerate(reversed(bar["segments"])):
+                colour_column, name_column, value_column, up_column, down_column, remove_column = st.columns(
+                    [0.62, 1.58, 0.95, 0.34, 0.34, 0.68]
+                )
                 colour_column.color_picker(
                     "Segment colour",
                     value=segment["color"],
@@ -1058,11 +1078,29 @@ with preview_column:
                     key=segment_value_key(segment["id"]),
                     label_visibility="collapsed",
                 )
+                up_column.button(
+                    "↑",
+                    key=f"move_up_{segment['id']}",
+                    help="Move this segment up in the chart",
+                    use_container_width=True,
+                    disabled=visual_index == 0,
+                    on_click=move_segment,
+                    args=(bar["id"], segment["id"], "up"),
+                )
+                down_column.button(
+                    "↓",
+                    key=f"move_down_{segment['id']}",
+                    help="Move this segment down in the chart",
+                    use_container_width=True,
+                    disabled=visual_index == segment_count - 1,
+                    on_click=move_segment,
+                    args=(bar["id"], segment["id"], "down"),
+                )
                 remove_column.button(
                     "Remove",
                     key=f"remove_{segment['id']}",
                     use_container_width=True,
-                    disabled=len(bar["segments"]) == 1,
+                    disabled=segment_count == 1,
                     on_click=delete_segment,
                     args=(bar["id"], segment["id"]),
                 )
