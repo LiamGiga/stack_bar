@@ -3,3 +3,4 @@ plotly==6.3.0
 kaleido==1.0.0
 pandas==2.2.3
 Pillow>=10.4.0,<12
+psycopg[binary]>=3.2,<4

@@ -1,4 +1,7 @@
 __pycache__/
 *.pyc
-.pytest_cache/
+.git/
 .streamlit/secrets.toml
+.env
+.env.local
+.pytest_cache/

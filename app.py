@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import textwrap
 import uuid
 from copy import deepcopy
 from html import escape
 from io import StringIO
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.io as pio
+import psycopg
 import streamlit as st
+from psycopg.types.json import Json
 
 
 st.set_page_config(
@@ -104,6 +109,10 @@ def ensure_state() -> None:
     for key, value in DEFAULT_SETTINGS.items():
         if key not in st.session_state:
             st.session_state[key] = value
+    if "active_chart_id" not in st.session_state:
+        st.session_state.active_chart_id = None
+    if "save_chart_name" not in st.session_state:
+        st.session_state.save_chart_name = st.session_state.chart_title
 
 
 def sync_data_from_widgets() -> None:
@@ -199,10 +208,201 @@ def reset_example() -> None:
     st.session_state.chart_data = deepcopy(DEFAULT_DATA)
     for key, value in DEFAULT_SETTINGS.items():
         st.session_state[key] = value
+    st.session_state.active_chart_id = None
+    st.session_state.save_chart_name = DEFAULT_SETTINGS["chart_title"]
 
 
 def get_settings() -> dict:
     return {key: st.session_state.get(key, value) for key, value in DEFAULT_SETTINGS.items()}
+
+
+def get_database_url() -> str:
+    """Read Neon credentials without triggering alerts when no secrets file exists."""
+    environment_url = str(os.environ.get("DATABASE_URL") or "").strip()
+    if environment_url:
+        return environment_url
+
+    secrets_files = (
+        Path.home() / ".streamlit" / "secrets.toml",
+        Path(__file__).parent / ".streamlit" / "secrets.toml",
+    )
+    if not any(path.exists() for path in secrets_files):
+        return ""
+    try:
+        secret_url = st.secrets.get("DATABASE_URL")
+    except Exception:
+        secret_url = None
+    return str(secret_url or "").strip()
+
+
+@st.cache_resource(show_spinner=False)
+def initialise_database(connection_url: str) -> bool:
+    """Create the shared chart-library table on first use."""
+    with psycopg.connect(connection_url, connect_timeout=10) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stack_studio_saved_charts (
+                    id BIGSERIAL PRIMARY KEY,
+                    name TEXT NOT NULL UNIQUE,
+                    chart_data JSONB NOT NULL,
+                    chart_settings JSONB NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+                """
+            )
+    return True
+
+
+def save_chart_record(connection_url: str, name: str, data: dict, settings: dict) -> int:
+    """Insert a chart or replace the saved chart with the same name."""
+    with psycopg.connect(connection_url, connect_timeout=10) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO stack_studio_saved_charts (name, chart_data, chart_settings)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (name) DO UPDATE SET
+                    chart_data = EXCLUDED.chart_data,
+                    chart_settings = EXCLUDED.chart_settings,
+                    updated_at = NOW()
+                RETURNING id
+                """,
+                (name, Json(data), Json(settings)),
+            )
+            return int(cursor.fetchone()[0])
+
+
+def list_chart_records(connection_url: str) -> list[dict]:
+    with psycopg.connect(connection_url, connect_timeout=10) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, updated_at
+                FROM stack_studio_saved_charts
+                ORDER BY updated_at DESC, name ASC
+                """
+            )
+            return [
+                {"id": int(row[0]), "name": row[1], "updated_at": row[2]}
+                for row in cursor.fetchall()
+            ]
+
+
+def load_chart_record(connection_url: str, chart_id: int) -> dict | None:
+    with psycopg.connect(connection_url, connect_timeout=10) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, name, chart_data, chart_settings
+                FROM stack_studio_saved_charts
+                WHERE id = %s
+                """,
+                (chart_id,),
+            )
+            row = cursor.fetchone()
+    if row is None:
+        return None
+    return {
+        "id": int(row[0]),
+        "name": row[1],
+        "chart_data": row[2],
+        "chart_settings": row[3],
+    }
+
+
+def delete_chart_record(connection_url: str, chart_id: int) -> str | None:
+    with psycopg.connect(connection_url, connect_timeout=10) as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                DELETE FROM stack_studio_saved_charts
+                WHERE id = %s
+                RETURNING name
+                """,
+                (chart_id,),
+            )
+            row = cursor.fetchone()
+    return row[0] if row else None
+
+
+def database_failure(action: str, error: Exception) -> None:
+    """Keep database diagnostics server-side and show a safe message in the UI."""
+    print(f"Neon {action} failed: {type(error).__name__}")
+    st.session_state.library_feedback = (
+        "error",
+        f"Could not {action} the chart in Neon. Check DATABASE_URL and the database status, then try again.",
+    )
+
+
+def save_current_chart() -> None:
+    sync_data_from_widgets()
+    name = st.session_state.get("save_chart_name", "").strip()
+    if not name:
+        st.session_state.library_feedback = ("error", "Enter a chart name before saving.")
+        return
+    try:
+        chart_id = save_chart_record(
+            get_database_url(),
+            name,
+            deepcopy(st.session_state.chart_data),
+            get_settings(),
+        )
+        st.session_state.active_chart_id = chart_id
+        st.session_state.library_feedback = (
+            "success",
+            f"Saved “{name}”. Saving with the same name will update this library entry.",
+        )
+    except Exception as error:
+        database_failure("save", error)
+
+
+def load_selected_chart() -> None:
+    chart_id = st.session_state.get("saved_chart_selector")
+    if chart_id is None:
+        return
+    try:
+        record = load_chart_record(get_database_url(), int(chart_id))
+        if record is None:
+            st.session_state.library_feedback = (
+                "error",
+                "That saved chart no longer exists. Choose another library entry.",
+            )
+            return
+        clear_data_widget_keys()
+        st.session_state.chart_data = deepcopy(record["chart_data"])
+        for key, default in DEFAULT_SETTINGS.items():
+            st.session_state[key] = record["chart_settings"].get(key, default)
+        st.session_state.active_chart_id = record["id"]
+        st.session_state.save_chart_name = record["name"]
+        st.session_state.pop("snapshot_signature", None)
+        st.session_state.pop("snapshot_bytes", None)
+        st.session_state.library_feedback = ("success", f"Loaded “{record['name']}”.")
+    except Exception as error:
+        database_failure("load", error)
+
+
+def reset_delete_confirmation() -> None:
+    st.session_state.confirm_chart_delete = False
+
+
+def delete_selected_chart() -> None:
+    chart_id = st.session_state.get("saved_chart_selector")
+    if chart_id is None:
+        return
+    try:
+        name = delete_chart_record(get_database_url(), int(chart_id))
+        if st.session_state.get("active_chart_id") == chart_id:
+            st.session_state.active_chart_id = None
+        st.session_state.pop("saved_chart_selector", None)
+        st.session_state.confirm_chart_delete = False
+        st.session_state.library_feedback = (
+            "success",
+            f"Deleted “{name}” from the library." if name else "The saved chart was already removed.",
+        )
+    except Exception as error:
+        database_failure("delete", error)
 
 
 def format_value(value: float, settings: dict) -> str:
@@ -222,10 +422,95 @@ def contrasting_text(hex_color: str) -> str:
     return "#172033" if luminance > 0.42 else "#FFFFFF"
 
 
+def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
+    """Build one wrapped colour-key group per bar and return the tallest group."""
+    groups = []
+    tallest_group = 0
+    line_height = 17
+    item_gap = 8
+
+    for bar in data["bars"]:
+        items = []
+        group_height = 0
+        longest_line = 0
+        for segment in bar["segments"]:
+            label = segment["label"].strip() or "Untitled segment"
+            lines = textwrap.wrap(
+                label,
+                width=24,
+                break_long_words=True,
+                break_on_hyphens=False,
+            ) or ["Untitled segment"]
+            longest_line = max(longest_line, *(len(line) for line in lines))
+            items.append(
+                {
+                    "text": "<br>".join(escape(line) for line in lines),
+                    "color": segment["color"],
+                    "y_offset": group_height,
+                    "line_count": len(lines),
+                }
+            )
+            group_height += len(lines) * line_height + item_gap
+
+        group_height = max(0, group_height - item_gap)
+        groups.append(
+            {
+                "bar_name": bar["label"].strip() or "Untitled bar",
+                "items": items,
+                "width": min(220, max(72, longest_line * 6.6 + 30)),
+            }
+        )
+        tallest_group = max(tallest_group, group_height)
+
+    return groups, tallest_group
+
+
+def add_grouped_legends(figure: go.Figure, groups: list[dict], start_offset: int) -> None:
+    """Place each segment key directly beneath its own bar."""
+    for group in groups:
+        swatch_offset = -group["width"] / 2
+        for item in group["items"]:
+            yshift = -(start_offset + item["y_offset"])
+            figure.add_annotation(
+                x=group["bar_name"],
+                y=0,
+                xref="x",
+                yref="paper",
+                text="■",
+                showarrow=False,
+                xanchor="left",
+                yanchor="top",
+                xshift=swatch_offset,
+                yshift=yshift,
+                font=dict(size=12, color=item["color"]),
+                name="Grouped legend swatch",
+            )
+            figure.add_annotation(
+                x=group["bar_name"],
+                y=0,
+                xref="x",
+                yref="paper",
+                text=item["text"],
+                showarrow=False,
+                xanchor="left",
+                yanchor="top",
+                xshift=swatch_offset + 19,
+                yshift=yshift,
+                align="left",
+                font=dict(size=11, color="#344054"),
+                name="Grouped legend label",
+            )
+
+
 def build_figure(data: dict, settings: dict, height: int = 560, transparent: bool = False) -> go.Figure:
     figure = go.Figure()
     vertical = settings["orientation"] == "Vertical"
     ladder = settings.get("chart_mode", "Stacked bars") == "Cost ladder"
+    grouped_legend = bool(settings["show_legend"] and vertical)
+    legend_groups, tallest_legend_group = (
+        prepare_grouped_legends(data) if grouped_legend else ([], 0)
+    )
+    legend_start = 50 + (24 if settings["x_axis_title"].strip() else 0)
     seen_labels: set[str] = set()
     totals = []
     running_total = 0.0
@@ -286,7 +571,11 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
             common = dict(
                 name=legend_name,
                 legendgroup=legend_name,
-                showlegend=bool(settings["show_legend"] and legend_name not in seen_labels),
+                showlegend=bool(
+                    settings["show_legend"]
+                    and not grouped_legend
+                    and legend_name not in seen_labels
+                ),
                 marker_color=segment["color"],
                 text=[value_label],
                 textposition="inside",
@@ -345,9 +634,13 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
         fixedrange=True,
     )
     background = "rgba(0,0,0,0)" if transparent else "#FFFFFF"
-    bottom_margin = 122 if settings["show_legend"] else 76
+    if grouped_legend:
+        bottom_margin = legend_start + tallest_legend_group + 28
+    else:
+        bottom_margin = 122 if settings["show_legend"] else 76
     figure.update_layout(
         barmode="overlay" if ladder else "stack",
+        showlegend=bool(settings["show_legend"] and not grouped_legend),
         bargap=float(settings["bar_gap"]),
         height=height,
         title=dict(text=title_text, x=0.035, y=0.94, xanchor="left", yanchor="top"),
@@ -390,6 +683,9 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     else:
         figure.update_xaxes(range=[0, largest_total * 1.28 if largest_total else 1])
         figure.update_yaxes(showgrid=False, autorange="reversed")
+
+    if grouped_legend:
+        add_grouped_legends(figure, legend_groups, legend_start)
     return figure
 
 
@@ -658,6 +954,8 @@ with settings_column:
     st.toggle("Segment values", key="show_values")
     st.toggle("Show totals", key="show_totals")
     st.toggle("Legend", key="show_legend")
+    if st.session_state.orientation == "Vertical":
+        st.caption("Each bar has its own colour-key group underneath it.")
     st.toggle("Gridlines", key="show_grid")
     st.toggle(
         "Ladder connectors",
@@ -792,6 +1090,87 @@ with preview_column:
             )
 
 with export_column:
+    st.markdown('<div class="section-kicker">Chart library</div>', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">Save & reopen</div>', unsafe_allow_html=True)
+
+    feedback = st.session_state.pop("library_feedback", None)
+    if feedback:
+        feedback_type, feedback_message = feedback
+        if feedback_type == "success":
+            st.success(feedback_message)
+        else:
+            st.error(feedback_message)
+
+    connection_url = get_database_url()
+    saved_charts = []
+    database_online = False
+    if not connection_url:
+        st.info("Connect Neon to save charts and reopen them after deployment.")
+        with st.expander("Connect Neon"):
+            st.markdown(
+                "1. Create a Neon project and copy its connection string.\n"
+                "2. For local use, add it to `.streamlit/secrets.toml`.\n"
+                "3. On Railway, add the same value as the `DATABASE_URL` service variable."
+            )
+            st.code('DATABASE_URL = "postgresql://USER:PASSWORD@HOST/DATABASE?sslmode=require"')
+    else:
+        try:
+            initialise_database(connection_url)
+            saved_charts = list_chart_records(connection_url)
+            database_online = True
+        except Exception as error:
+            print(f"Neon connection failed: {type(error).__name__}")
+            st.error(
+                "Neon is configured but could not be reached. Check DATABASE_URL and "
+                "whether the Neon compute is available. Chart editing and exports still work."
+            )
+
+    if database_online:
+        st.text_input(
+            "Chart name",
+            key="save_chart_name",
+            max_chars=120,
+            help="Saving with an existing name replaces that saved version.",
+        )
+        st.button(
+            "Save chart",
+            type="primary",
+            use_container_width=True,
+            on_click=save_current_chart,
+        )
+        st.caption("Stores the current bars, colours, titles, units and layout settings.")
+
+        if saved_charts:
+            records_by_id = {record["id"]: record for record in saved_charts}
+            st.selectbox(
+                "Saved charts",
+                options=list(records_by_id),
+                format_func=lambda chart_id: records_by_id[chart_id]["name"],
+                key="saved_chart_selector",
+                on_change=reset_delete_confirmation,
+            )
+            selected_record = records_by_id[st.session_state.saved_chart_selector]
+            st.caption(
+                f"{len(saved_charts)} saved chart{'s' if len(saved_charts) != 1 else ''} · "
+                f"Updated {selected_record['updated_at']:%d %b %Y, %H:%M}"
+            )
+            load_column, delete_column = st.columns(2)
+            load_column.button(
+                "Load",
+                use_container_width=True,
+                on_click=load_selected_chart,
+            )
+            delete_column.button(
+                "Delete",
+                use_container_width=True,
+                disabled=not st.session_state.get("confirm_chart_delete", False),
+                on_click=delete_selected_chart,
+            )
+            st.checkbox("Confirm permanent deletion", key="confirm_chart_delete")
+        else:
+            st.caption("No saved charts yet. Your first save will appear here.")
+
+    st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
     st.markdown('<div class="section-kicker">Snapshot</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">Export your chart</div>', unsafe_allow_html=True)
     st.markdown(
