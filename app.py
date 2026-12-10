@@ -433,7 +433,7 @@ def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
         items = []
         group_height = 0
         longest_line = 0
-        for segment in bar["segments"]:
+        for segment in reversed(bar["segments"]):
             label = segment["label"].strip() or "Untitled segment"
             lines = textwrap.wrap(
                 label,
