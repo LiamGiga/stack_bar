@@ -74,6 +74,7 @@ DEFAULT_SETTINGS = {
     "decimal_places": 1,
     "orientation": "Vertical",
     "bar_gap": 0.32,
+    "bar_label_font_size": 12,
     "show_values": True,
     "show_totals": True,
     "show_legend": True,
@@ -759,7 +760,6 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
         linewidth=1,
         ticks="outside",
         tickcolor="#CBD5E1",
-        tickfont=dict(size=12, color="#475467"),
         zeroline=False,
         fixedrange=True,
     )
@@ -794,6 +794,10 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     figure.update_xaxes(
         **axis_common,
         title=dict(text=settings["x_axis_title"], font=dict(size=13, color="#475467")),
+        tickfont=dict(
+            size=int(settings["bar_label_font_size"]) if vertical else 12,
+            color="#475467",
+        ),
         showgrid=bool(settings["show_grid"] and not vertical),
         gridcolor="#E8EDF3",
         automargin=True,
@@ -801,6 +805,10 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     figure.update_yaxes(
         **axis_common,
         title=dict(text=settings["y_axis_title"], font=dict(size=13, color="#475467")),
+        tickfont=dict(
+            size=12 if vertical else int(settings["bar_label_font_size"]),
+            color="#475467",
+        ),
         showgrid=bool(settings["show_grid"] and vertical),
         gridcolor="#E8EDF3",
         automargin=True,
@@ -1081,6 +1089,14 @@ if st.session_state.show_chart_setup:
         st.select_slider("Decimal places", options=[0, 1, 2, 3], key="decimal_places")
         st.radio("Bar direction", ["Vertical", "Horizontal"], key="orientation", horizontal=True)
         st.slider("Space between bars", min_value=0.05, max_value=0.65, step=0.01, key="bar_gap")
+        st.slider(
+            "Bar label font size",
+            min_value=8,
+            max_value=24,
+            step=1,
+            key="bar_label_font_size",
+            help="Adjust bar names without changing value-axis numbers, totals, or segment values.",
+        )
         st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
         st.toggle("Segment values", key="show_values")
         st.toggle("Show totals", key="show_totals")
