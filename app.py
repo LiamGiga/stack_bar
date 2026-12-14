@@ -237,10 +237,10 @@ def delete_segment(bar_id: str, segment_id: str) -> None:
 
 
 def limit_description_lines(segment_id: str) -> None:
-    """Keep the optional legend description to two user-editable lines."""
+    """Keep the optional legend description to three user-editable lines."""
     key = segment_description_key(segment_id)
     value = st.session_state.get(key, "")
-    st.session_state[key] = "\n".join(value.splitlines()[:2])
+    st.session_state[key] = "\n".join(value.splitlines()[:3])
 
 
 def move_segment(bar_id: str, segment_id: str, direction: str) -> None:
@@ -486,7 +486,7 @@ def contrasting_text(hex_color: str) -> str:
 
 
 def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
-    """Build one colour-key group per bar with optional two-line descriptions."""
+    """Build one colour-key group per bar with optional three-line descriptions."""
     groups = []
     tallest_group = 0
     line_height = 17
@@ -500,7 +500,7 @@ def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
             label = segment["label"].strip() or "Untitled segment"
             description_lines = [
                 line.strip()
-                for line in segment.get("description", "").splitlines()[:2]
+                for line in segment.get("description", "").splitlines()[:3]
                 if line.strip()
             ]
             longest_line = max(
@@ -1274,10 +1274,10 @@ with preview_column:
                     "Legend description",
                     value=segment.get("description", ""),
                     key=segment_description_key(segment["id"]),
-                    placeholder="Optional legend description — up to two lines",
-                    help="Appears beneath the segment name in the legend. Press Enter for a second line.",
-                    height=68,
-                    max_chars=160,
+                    placeholder="Optional legend description — up to three lines",
+                    help="Appears beneath the segment name in the legend. Press Enter for additional lines.",
+                    height=92,
+                    max_chars=240,
                     label_visibility="collapsed",
                     on_change=limit_description_lines,
                     args=(segment["id"],),
