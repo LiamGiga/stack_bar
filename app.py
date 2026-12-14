@@ -64,8 +64,8 @@ DEFAULT_DATA = {
 }
 
 DEFAULT_SETTINGS = {
-    "chart_title": "Development cost ladder",
-    "chart_subtitle": "CAPEX programme and incremental net investment by scheme",
+    "chart_title": "Renovation cost ladder",
+    "chart_subtitle": "Incremental net investment by scheme",
     "chart_mode": "Cost ladder",
     "x_axis_title": "",
     "y_axis_title": "Cost",
@@ -1103,7 +1103,7 @@ if st.session_state.show_chart_setup:
     with settings_column:
         st.markdown('<div class="section-kicker">Chart setup</div>', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Words, units & layout</div>', unsafe_allow_html=True)
-        st.text_input("Chart title", key="chart_title", placeholder="Development cost ladder")
+        st.text_input("Chart title", key="chart_title", placeholder="Renovation cost ladder")
         st.text_input("Subtitle", key="chart_subtitle", placeholder="Optional context")
         st.radio("Chart type", ["Cost ladder", "Stacked bars"], key="chart_mode", horizontal=True)
         if st.session_state.chart_mode == "Cost ladder":
