@@ -1013,7 +1013,8 @@ if st.session_state.show_chart_setup:
 
 settings = get_settings()
 current_data = deepcopy(st.session_state.chart_data)
-preview_figure = build_figure(current_data, settings, height=560)
+preview_height = int(st.session_state.get("export_height", 900))
+preview_figure = build_figure(current_data, settings, height=preview_height)
 all_segments = [segment for bar in current_data["bars"] for segment in bar["segments"]]
 grand_total = sum(float(segment["value"]) for segment in all_segments)
 
@@ -1022,7 +1023,7 @@ with preview_column:
         """
         <div class="preview-heading">
             <div><div class="section-kicker">Canvas</div><div class="section-title">Live preview</div></div>
-            <div class="preview-note">Updates automatically as you edit</div>
+            <div class="preview-note">Matches snapshot height · updates automatically</div>
         </div>
         """,
         unsafe_allow_html=True,
