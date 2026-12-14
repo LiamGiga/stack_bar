@@ -554,6 +554,71 @@ def add_grouped_legends(figure: go.Figure, groups: list[dict], start_offset: int
             )
 
 
+def place_shallow_segment_labels(
+    figure: go.Figure,
+    candidates: list[dict],
+    settings: dict,
+    height: int,
+    value_range: float,
+) -> None:
+    """Move labels that do not fit inside vertical bars to their right-hand side."""
+    if not settings["show_values"] or value_range <= 0:
+        return
+
+    margin = figure.layout.margin
+    plot_height = max(1, height - int(margin.t) - int(margin.b))
+    minimum_inside_height = 30
+    minimum_label_gap = 17
+    labels_by_bar: dict[int, list[dict]] = {}
+
+    for candidate in candidates:
+        if not candidate["label"] or candidate["value"] <= 0:
+            continue
+        pixel_height = candidate["value"] / value_range * plot_height
+        if pixel_height >= minimum_inside_height:
+            continue
+        figure.data[candidate["trace_index"]].text = [""]
+        figure.data[candidate["trace_index"]].textposition = "none"
+        candidate["pixel_center"] = (
+            candidate["start"] + candidate["value"] / 2
+        ) / value_range * plot_height
+        labels_by_bar.setdefault(candidate["bar_index"], []).append(candidate)
+
+    for bar_index, labels in labels_by_bar.items():
+        labels.sort(key=lambda item: item["pixel_center"])
+        adjusted_positions = []
+        for label in labels:
+            previous = adjusted_positions[-1] if adjusted_positions else None
+            position = label["pixel_center"]
+            if previous is not None:
+                position = max(position, previous + minimum_label_gap)
+            adjusted_positions.append(position)
+
+        if adjusted_positions:
+            overflow = max(0, adjusted_positions[-1] - (plot_height - 6))
+            adjusted_positions = [position - overflow for position in adjusted_positions]
+            underflow = max(0, 6 - adjusted_positions[0])
+            adjusted_positions = [position + underflow for position in adjusted_positions]
+
+        for label, adjusted_position in zip(labels, adjusted_positions):
+            figure.add_annotation(
+                x=bar_index + (1 - float(settings["bar_gap"])) / 2 + 0.05,
+                y=label["start"] + label["value"] / 2,
+                xref="x",
+                yref="y",
+                text=escape(label["label"]),
+                showarrow=False,
+                xanchor="left",
+                yanchor="middle",
+                yshift=adjusted_position - label["pixel_center"],
+                font=dict(size=11, color="#172033"),
+                name="Shallow segment value",
+            )
+
+    if labels_by_bar:
+        figure.layout.margin.r = max(int(margin.r), 72)
+
+
 def build_figure(data: dict, settings: dict, height: int = 560, transparent: bool = False) -> go.Figure:
     figure = go.Figure()
     vertical = settings["orientation"] == "Vertical"
@@ -565,6 +630,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     legend_start = 50 + (24 if settings["x_axis_title"].strip() else 0)
     seen_labels: set[str] = set()
     totals = []
+    label_candidates = []
     running_total = 0.0
     connector_half_width = (1 - float(settings["bar_gap"])) / 2
     colours_by_label: dict[str, set[str]] = {}
@@ -607,7 +673,8 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
         for segment in bar["segments"]:
             segment_name = segment["label"].strip() or "Untitled segment"
             value = max(0.0, float(segment["value"]))
-            segment_start = segment_running_total if ladder else 0.0
+            segment_stack_start = segment_running_total
+            segment_start = segment_stack_start if ladder else 0.0
             segment_running_total += value
             value_label = format_value(value, settings) if settings["show_values"] and value else ""
             hover_value = format_value(value, settings)
@@ -639,9 +706,20 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
             if ladder:
                 common["base"] = segment_start
             if vertical:
-                figure.add_trace(go.Bar(x=[bar_name], y=[value], **common))
+                trace = go.Bar(x=[bar_name], y=[value], **common)
             else:
-                figure.add_trace(go.Bar(y=[bar_name], x=[value], orientation="h", **common))
+                trace = go.Bar(y=[bar_name], x=[value], orientation="h", **common)
+            figure.add_trace(trace)
+            if vertical:
+                label_candidates.append(
+                    {
+                        "trace_index": len(figure.data) - 1,
+                        "bar_index": bar_index,
+                        "start": segment_stack_start,
+                        "value": value,
+                        "label": value_label,
+                    }
+                )
             seen_labels.add(legend_name)
 
     title_text = f"<b>{escape(settings['chart_title'].strip() or 'Untitled chart')}</b>"
@@ -738,6 +816,14 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
 
     if grouped_legend:
         add_grouped_legends(figure, legend_groups, legend_start)
+    if vertical:
+        place_shallow_segment_labels(
+            figure,
+            label_candidates,
+            settings,
+            height,
+            largest_total * 1.22 if largest_total else 1,
+        )
     return figure
 
 
