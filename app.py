@@ -75,6 +75,7 @@ DEFAULT_SETTINGS = {
     "orientation": "Vertical",
     "bar_gap": 0.32,
     "bar_label_font_size": 12,
+    "axis_title_font_size": 13,
     "show_values": True,
     "show_totals": True,
     "show_legend": True,
@@ -110,15 +111,28 @@ def segment_description_key(segment_id: str) -> str:
 def ensure_state() -> None:
     if "chart_data" not in st.session_state:
         st.session_state.chart_data = deepcopy(DEFAULT_DATA)
+    if "chart_settings" not in st.session_state:
+        st.session_state.chart_settings = {
+            key: st.session_state.get(key, value)
+            for key, value in DEFAULT_SETTINGS.items()
+        }
     for key, value in DEFAULT_SETTINGS.items():
         if key not in st.session_state:
-            st.session_state[key] = value
+            st.session_state[key] = st.session_state.chart_settings.get(key, value)
     if "active_chart_id" not in st.session_state:
         st.session_state.active_chart_id = None
     if "save_chart_name" not in st.session_state:
         st.session_state.save_chart_name = st.session_state.chart_title
     if "show_chart_setup" not in st.session_state:
         st.session_state.show_chart_setup = True
+
+
+def sync_settings_from_widgets() -> None:
+    """Copy Chart setup widgets into the serialisable settings model."""
+    st.session_state.chart_settings = {
+        key: st.session_state.get(key, value)
+        for key, value in DEFAULT_SETTINGS.items()
+    }
 
 
 def sync_data_from_widgets() -> None:
@@ -249,6 +263,7 @@ def move_segment(bar_id: str, segment_id: str, direction: str) -> None:
 def reset_example() -> None:
     clear_data_widget_keys()
     st.session_state.chart_data = deepcopy(DEFAULT_DATA)
+    st.session_state.chart_settings = deepcopy(DEFAULT_SETTINGS)
     for key, value in DEFAULT_SETTINGS.items():
         st.session_state[key] = value
     st.session_state.active_chart_id = None
@@ -256,7 +271,8 @@ def reset_example() -> None:
 
 
 def get_settings() -> dict:
-    return {key: st.session_state.get(key, value) for key, value in DEFAULT_SETTINGS.items()}
+    sync_settings_from_widgets()
+    return deepcopy(st.session_state.chart_settings)
 
 
 def get_database_url() -> str:
@@ -415,8 +431,12 @@ def load_selected_chart() -> None:
             return
         clear_data_widget_keys()
         st.session_state.chart_data = deepcopy(record["chart_data"])
-        for key, default in DEFAULT_SETTINGS.items():
-            st.session_state[key] = record["chart_settings"].get(key, default)
+        st.session_state.chart_settings = {
+            key: record["chart_settings"].get(key, default)
+            for key, default in DEFAULT_SETTINGS.items()
+        }
+        for key in DEFAULT_SETTINGS:
+            st.session_state[key] = st.session_state.chart_settings[key]
         st.session_state.active_chart_id = record["id"]
         st.session_state.save_chart_name = record["name"]
         st.session_state.pop("snapshot_signature", None)
@@ -793,7 +813,10 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     )
     figure.update_xaxes(
         **axis_common,
-        title=dict(text=settings["x_axis_title"], font=dict(size=13, color="#475467")),
+        title=dict(
+            text=settings["x_axis_title"],
+            font=dict(size=int(settings["axis_title_font_size"]), color="#475467"),
+        ),
         tickfont=dict(
             size=int(settings["bar_label_font_size"]) if vertical else 12,
             color="#475467",
@@ -804,7 +827,10 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     )
     figure.update_yaxes(
         **axis_common,
-        title=dict(text=settings["y_axis_title"], font=dict(size=13, color="#475467")),
+        title=dict(
+            text=settings["y_axis_title"],
+            font=dict(size=int(settings["axis_title_font_size"]), color="#475467"),
+        ),
         tickfont=dict(
             size=12 if vertical else int(settings["bar_label_font_size"]),
             color="#475467",
@@ -1063,6 +1089,7 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
 
 
 ensure_state()
+sync_settings_from_widgets()
 sync_data_from_widgets()
 st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 st.toggle("Show chart setup", key="show_chart_setup")
@@ -1096,6 +1123,14 @@ if st.session_state.show_chart_setup:
             step=1,
             key="bar_label_font_size",
             help="Adjust bar names without changing value-axis numbers, totals, or segment values.",
+        )
+        st.slider(
+            "Axis title font size",
+            min_value=8,
+            max_value=24,
+            step=1,
+            key="axis_title_font_size",
+            help="Adjust the horizontal and value-axis titles independently of the bar labels.",
         )
         st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
         st.toggle("Segment values", key="show_values")
