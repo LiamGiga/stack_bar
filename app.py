@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import uuid
@@ -11,7 +10,6 @@ from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.io as pio
 import psycopg
 import streamlit as st
 from psycopg.types.json import Json
@@ -439,8 +437,6 @@ def load_selected_chart() -> None:
             st.session_state[key] = st.session_state.chart_settings[key]
         st.session_state.active_chart_id = record["id"]
         st.session_state.save_chart_name = record["name"]
-        st.session_state.pop("snapshot_signature", None)
-        st.session_state.pop("snapshot_bytes", None)
         st.session_state.library_feedback = ("success", f"Loaded “{record['name']}”.")
     except Exception as error:
         database_failure("load", error)
@@ -861,17 +857,6 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     return figure
 
 
-@st.cache_data(show_spinner=False, max_entries=12)
-def render_snapshot(figure_json: str, file_format: str, width: int, height: int, scale: int) -> bytes:
-    figure = pio.from_json(figure_json)
-    return figure.to_image(
-        format=file_format.lower(),
-        width=width,
-        height=height,
-        scale=scale if file_format != "SVG" else 1,
-    )
-
-
 def safe_filename(value: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", value.strip()).strip("-.")
     return cleaned or "stacked-bar-chart"
@@ -1151,7 +1136,39 @@ if st.session_state.show_chart_setup:
 settings = get_settings()
 current_data = deepcopy(st.session_state.chart_data)
 preview_height = int(st.session_state.get("export_height", 900))
-preview_figure = build_figure(current_data, settings, height=preview_height)
+preview_figure = build_figure(
+    current_data,
+    settings,
+    height=preview_height,
+    transparent=bool(st.session_state.get("transparent_export", False)),
+)
+browser_export_config = {
+    "displayModeBar": True,
+    "displaylogo": False,
+    "responsive": True,
+    "modeBarButtonsToRemove": [
+        "zoom2d",
+        "pan2d",
+        "select2d",
+        "lasso2d",
+        "zoomIn2d",
+        "zoomOut2d",
+        "autoScale2d",
+        "resetScale2d",
+        "hoverClosestCartesian",
+        "hoverCompareCartesian",
+        "toggleSpikelines",
+    ],
+    "toImageButtonOptions": {
+        "format": str(st.session_state.get("export_format", "PNG")).lower(),
+        "filename": safe_filename(
+            str(st.session_state.get("export_filename", settings["chart_title"].lower()))
+        ),
+        "width": int(st.session_state.get("export_width", 1400)),
+        "height": preview_height,
+        "scale": int(st.session_state.get("export_scale", 2)),
+    },
+}
 all_segments = [segment for bar in current_data["bars"] for segment in bar["segments"]]
 grand_total = sum(float(segment["value"]) for segment in all_segments)
 
@@ -1160,7 +1177,7 @@ with preview_column:
         """
         <div class="preview-heading">
             <div><div class="section-kicker">Canvas</div><div class="section-title">Live preview</div></div>
-            <div class="preview-note">Matches snapshot height · updates automatically</div>
+            <div class="preview-note">Use the camera icon to download · updates automatically</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1168,7 +1185,7 @@ with preview_column:
     st.plotly_chart(
         preview_figure,
         use_container_width=True,
-        config={"displayModeBar": False, "displaylogo": False, "responsive": True},
+        config=browser_export_config,
         key="live_chart",
     )
     metric_columns = st.columns(3)
@@ -1408,61 +1425,11 @@ with export_column:
     )
     st.toggle("Transparent background", key="transparent_export")
 
-    export_figure = build_figure(
-        current_data,
-        settings,
-        height=int(st.session_state.export_height),
-        transparent=bool(st.session_state.transparent_export),
+    st.info("Use the camera icon at the top-right of the live preview to download your image.")
+    st.caption(
+        "The image is generated in your browser, so no server-side Chromium is required. "
+        "PNG suits slides and documents; SVG supports lossless resizing and further editing."
     )
-    export_format = st.session_state.export_format
-    export_json = export_figure.to_json()
-    signature_source = "|".join(
-        [
-            export_json,
-            export_format,
-            str(st.session_state.export_width),
-            str(st.session_state.export_height),
-            str(st.session_state.export_scale),
-        ]
-    )
-    export_signature = hashlib.sha256(signature_source.encode("utf-8")).hexdigest()
-    if st.session_state.get("snapshot_signature") != export_signature:
-        st.session_state.pop("snapshot_signature", None)
-        st.session_state.pop("snapshot_bytes", None)
-
-    if st.session_state.get("snapshot_bytes") is None:
-        st.caption("When the preview is ready, prepare a fresh snapshot for download.")
-        prepare_snapshot = st.button("Prepare snapshot", type="primary", use_container_width=True)
-        if prepare_snapshot:
-            try:
-                with st.spinner("Rendering your snapshot…"):
-                    st.session_state.snapshot_bytes = render_snapshot(
-                        export_json,
-                        export_format,
-                        int(st.session_state.export_width),
-                        int(st.session_state.export_height),
-                        int(st.session_state.export_scale),
-                    )
-                st.session_state.snapshot_signature = export_signature
-            except Exception as error:
-                st.error("The image could not be prepared. Check that Chromium is available, then try again.")
-                with st.expander("Export diagnostic"):
-                    st.code(str(error))
-
-    if (
-        st.session_state.get("snapshot_bytes") is not None
-        and st.session_state.get("snapshot_signature") == export_signature
-    ):
-        extension = export_format.lower()
-        st.download_button(
-            f"Download {export_format}",
-            data=st.session_state.snapshot_bytes,
-            file_name=f"{safe_filename(st.session_state.export_filename)}.{extension}",
-            mime="image/png" if export_format == "PNG" else "image/svg+xml",
-            type="primary",
-            use_container_width=True,
-        )
-    st.caption("PNG for slides and documents. SVG for lossless resizing and further editing.")
 
     st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
     st.download_button(
