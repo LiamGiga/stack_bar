@@ -659,12 +659,39 @@ def place_shallow_segment_labels(
         figure.layout.margin.r = max(int(margin.r), 72)
 
 
-def add_cumulative_axis_labels(
+def calculate_bar_positions(data: dict, ladder: bool) -> tuple[list[float], list[float], list[float]]:
+    """Return bar bases, own subtotals, and stack tops for the selected chart logic.
+
+    In cost-ladder mode, the first bar is the shared CAPEX base. Every later
+    scheme starts from that same base instead of accumulating the prior scheme.
+    """
+    bar_starts = []
+    bar_totals = []
+    stack_tops = []
+    shared_base = 0.0
+
+    for bar_index, bar in enumerate(data["bars"]):
+        bar_total = sum(max(0.0, float(segment["value"])) for segment in bar["segments"])
+        if not ladder or bar_index == 0:
+            bar_start = 0.0
+        else:
+            bar_start = shared_base
+        if ladder and bar_index == 0:
+            shared_base = bar_total
+
+        bar_starts.append(bar_start)
+        bar_totals.append(bar_total)
+        stack_tops.append(bar_start + bar_total)
+
+    return bar_starts, bar_totals, stack_tops
+
+
+def add_total_cost_axis_labels(
     figure: go.Figure,
     totals: list[float],
     settings: dict,
 ) -> None:
-    """Label each post-CAPEX running total beside the vertical value axis."""
+    """Label each scheme's independent total cost beside the vertical value axis."""
     if not settings.get("show_cumulative_axis", True):
         return
     for total in totals[1:]:
@@ -673,7 +700,7 @@ def add_cumulative_axis_labels(
             xref="paper",
             y=total,
             yref="y",
-            text=f"Cumulative CAPEX = <b>HK${total:,.{int(settings['decimal_places'])}f}M</b>",
+            text=f"Total cost = <b>HK${total:,.{int(settings['decimal_places'])}f}M</b>",
             showarrow=False,
             xanchor="left",
             yanchor="bottom",
@@ -681,7 +708,7 @@ def add_cumulative_axis_labels(
             yshift=4,
             align="left",
             font=dict(size=12, color="#475467"),
-            name="Cumulative CAPEX",
+            name="Total cost",
         )
 
 
@@ -695,10 +722,8 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     )
     legend_start = 50 + (24 if settings["x_axis_title"].strip() else 0)
     seen_labels: set[str] = set()
-    totals = []
-    bar_totals = []
+    bar_starts, bar_totals, totals = calculate_bar_positions(data, ladder)
     label_candidates = []
-    running_total = 0.0
     connector_half_width = (1 - float(settings["bar_gap"])) / 2
     colours_by_label: dict[str, set[str]] = {}
     for bar in data["bars"]:
@@ -708,19 +733,15 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
 
     for bar_index, bar in enumerate(data["bars"]):
         bar_name = bar["label"].strip() or "Untitled bar"
-        bar_total = sum(max(0.0, float(segment["value"])) for segment in bar["segments"])
-        bar_start = running_total if ladder else 0.0
+        bar_start = bar_starts[bar_index]
         segment_running_total = bar_start
-        running_total = bar_start + bar_total
-        totals.append(running_total)
-        bar_totals.append(bar_total)
 
         if ladder and bar_index > 0 and settings.get("show_connectors", True):
             connector_style = dict(color="#94A3B8", width=1.5, dash="dot")
             if vertical:
                 figure.add_shape(
                     type="line",
-                    x0=bar_index - 1 + connector_half_width,
+                    x0=connector_half_width,
                     x1=bar_index - connector_half_width,
                     y0=bar_start,
                     y1=bar_start,
@@ -732,7 +753,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
                     type="line",
                     x0=bar_start,
                     x1=bar_start,
-                    y0=bar_index - 1 + connector_half_width,
+                    y0=connector_half_width,
                     y1=bar_index - connector_half_width,
                     line=connector_style,
                     layer="below",
@@ -750,7 +771,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
                 f"<b>{escape(bar_name)}</b><br>{escape(segment_name)}: {escape(hover_value)}"
             )
             if ladder:
-                hover_template += f"<br>Running total: {escape(format_value(segment_running_total, settings))}"
+                hover_template += f"<br>Total cost: {escape(format_value(segment_running_total, settings))}"
             hover_template += "<extra></extra>"
             legend_name = segment_name
             if len(colours_by_label[segment_name]) > 1:
@@ -825,7 +846,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
                 )
 
     if vertical and ladder:
-        add_cumulative_axis_labels(figure, totals, settings)
+        add_total_cost_axis_labels(figure, totals, settings)
 
     axis_common = dict(
         showline=True,
@@ -922,11 +943,11 @@ def safe_filename(value: str) -> str:
 def chart_as_csv(data: dict, settings: dict) -> bytes:
     rows = []
     ladder = settings.get("chart_mode", "Stacked bars") == "Cost ladder"
-    running_total = 0.0
+    bar_starts, _, stack_tops = calculate_bar_positions(data, ladder)
     for bar_index, bar in enumerate(data["bars"], start=1):
-        bar_start = running_total if ladder else 0.0
-        bar_total = sum(float(segment["value"]) for segment in bar["segments"])
-        running_total = bar_start + bar_total
+        data_index = bar_index - 1
+        bar_start = bar_starts[data_index]
+        total_cost = stack_tops[data_index]
         for segment_index, segment in enumerate(bar["segments"], start=1):
             rows.append(
                 {
@@ -938,7 +959,7 @@ def chart_as_csv(data: dict, settings: dict) -> bytes:
                     "Value": segment["value"],
                     "Colour": segment["color"],
                     "Bar start": bar_start,
-                    "Running total": running_total,
+                    "Total cost": total_cost,
                 }
             )
     buffer = StringIO()
@@ -1149,7 +1170,7 @@ if st.session_state.show_chart_setup:
         st.text_input("Subtitle", key="chart_subtitle", placeholder="Optional context")
         st.radio("Chart type", ["Cost ladder", "Stacked bars"], key="chart_mode", horizontal=True)
         if st.session_state.chart_mode == "Cost ladder":
-            st.caption("Each step starts at the previous running total.")
+            st.caption("The first bar is the shared CAPEX base; each scheme starts from that same base.")
         st.text_input("Horizontal axis title", key="x_axis_title", placeholder="Optional")
         st.text_input("Value axis title", key="y_axis_title", placeholder="Cost")
         prefix_column, suffix_column = st.columns(2)
@@ -1188,9 +1209,9 @@ if st.session_state.show_chart_setup:
         )
         if st.session_state.chart_mode == "Cost ladder" and st.session_state.orientation == "Vertical":
             st.toggle(
-                "Cumulative CAPEX on Y-axis",
+                "Total cost on Y-axis",
                 key="show_cumulative_axis",
-                help="Shows each post-CAPEX running total in HK$M beside the Y-axis.",
+                help="Shows each scheme's independent total cost in HK$M beside the Y-axis.",
             )
         st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
         st.button("Reset to the example", use_container_width=True, on_click=reset_example)
@@ -1234,6 +1255,9 @@ browser_export_config = {
 }
 all_segments = [segment for bar in current_data["bars"] for segment in bar["segments"]]
 grand_total = sum(float(segment["value"]) for segment in all_segments)
+is_ladder = settings["chart_mode"] == "Cost ladder"
+_, _, current_stack_tops = calculate_bar_positions(current_data, is_ladder)
+summary_total = max(current_stack_tops, default=0.0) if is_ladder else grand_total
 
 with preview_column:
     st.markdown(
@@ -1255,8 +1279,8 @@ with preview_column:
     metric_columns[0].metric("Bars", len(current_data["bars"]))
     metric_columns[1].metric("Segments", len(all_segments))
     metric_columns[2].metric(
-        "Final ladder total" if settings["chart_mode"] == "Cost ladder" else "Combined value",
-        format_value(grand_total, settings),
+        "Highest total cost" if is_ladder else "Combined value",
+        format_value(summary_total, settings),
     )
 
     st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
@@ -1270,7 +1294,7 @@ with preview_column:
         "order; the legend updates with them. Values must be zero or greater."
     )
 
-    editor_running_total = 0.0
+    _, _, editor_stack_tops = calculate_bar_positions(st.session_state.chart_data, is_ladder)
     for bar_index, bar in enumerate(st.session_state.chart_data["bars"], start=1):
         with st.container(border=True):
             number_column, label_column, delete_column = st.columns([0.48, 2.5, 0.9])
@@ -1363,7 +1387,6 @@ with preview_column:
                     args=(segment["id"],),
                 )
             bar_total = sum(float(segment["value"]) for segment in bar["segments"])
-            editor_running_total += bar_total
             segment_action, total_column = st.columns([1.15, 2.8])
             segment_action.button(
                 "+ Add segment",
@@ -1372,12 +1395,18 @@ with preview_column:
                 on_click=add_segment,
                 args=(bar["id"],),
             )
-            if settings["chart_mode"] == "Cost ladder":
-                total_text = (
-                    f"Step: <strong style='color:#172033'>{escape(format_value(bar_total, settings))}</strong>"
-                    f" &nbsp;·&nbsp; Running: <strong style='color:#172033'>"
-                    f"{escape(format_value(editor_running_total, settings))}</strong>"
-                )
+            if is_ladder:
+                if bar_index == 1:
+                    total_text = (
+                        "Shared CAPEX: <strong style='color:#172033'>"
+                        f"{escape(format_value(bar_total, settings))}</strong>"
+                    )
+                else:
+                    total_text = (
+                        f"Net investment: <strong style='color:#172033'>{escape(format_value(bar_total, settings))}</strong>"
+                        f" &nbsp;·&nbsp; Total cost: <strong style='color:#172033'>"
+                        f"{escape(format_value(editor_stack_tops[bar_index - 1], settings))}</strong>"
+                    )
             else:
                 total_text = f"Bar total: <strong style='color:#172033'>{escape(format_value(bar_total, settings))}</strong>"
             total_column.markdown(
