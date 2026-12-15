@@ -79,6 +79,7 @@ DEFAULT_SETTINGS = {
     "show_legend": True,
     "show_grid": True,
     "show_connectors": True,
+    "show_cumulative_axis": True,
 }
 
 LEGACY_DEFAULT_TEXT = {
@@ -658,6 +659,32 @@ def place_shallow_segment_labels(
         figure.layout.margin.r = max(int(margin.r), 72)
 
 
+def add_cumulative_axis_labels(
+    figure: go.Figure,
+    totals: list[float],
+    settings: dict,
+) -> None:
+    """Label each post-CAPEX running total beside the vertical value axis."""
+    if not settings.get("show_cumulative_axis", True):
+        return
+    for total in totals[1:]:
+        figure.add_annotation(
+            x=0,
+            xref="paper",
+            y=total,
+            yref="y",
+            text=f"Cumulative CAPEX = <b>HK${total:,.{int(settings['decimal_places'])}f}M</b>",
+            showarrow=False,
+            xanchor="left",
+            yanchor="bottom",
+            xshift=10,
+            yshift=4,
+            align="left",
+            font=dict(size=12, color="#475467"),
+            name="Cumulative CAPEX",
+        )
+
+
 def build_figure(data: dict, settings: dict, height: int = 560, transparent: bool = False) -> go.Figure:
     figure = go.Figure()
     vertical = settings["orientation"] == "Vertical"
@@ -669,6 +696,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     legend_start = 50 + (24 if settings["x_axis_title"].strip() else 0)
     seen_labels: set[str] = set()
     totals = []
+    bar_totals = []
     label_candidates = []
     running_total = 0.0
     connector_half_width = (1 - float(settings["bar_gap"])) / 2
@@ -685,6 +713,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
         segment_running_total = bar_start
         running_total = bar_start + bar_total
         totals.append(running_total)
+        bar_totals.append(bar_total)
 
         if ladder and bar_index > 0 and settings.get("show_connectors", True):
             connector_style = dict(color="#94A3B8", width=1.5, dash="dot")
@@ -770,27 +799,33 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
         )
 
     if settings["show_totals"]:
-        for bar, total in zip(data["bars"], totals):
+        for bar, bar_total, stack_top in zip(data["bars"], bar_totals, totals):
             bar_name = bar["label"].strip() or "Untitled bar"
+            subtotal_label = f"<b>{escape(format_value(bar_total, settings))}</b>"
             if vertical:
                 figure.add_annotation(
                     x=bar_name,
-                    y=total,
-                    text=f"<b>{escape(format_value(total, settings))}</b>",
+                    y=stack_top,
+                    text=subtotal_label,
                     showarrow=False,
                     yshift=18,
                     font=dict(size=13, color="#172033"),
+                    name="Bar subtotal",
                 )
             else:
                 figure.add_annotation(
-                    x=total,
+                    x=stack_top,
                     y=bar_name,
-                    text=f"<b>{escape(format_value(total, settings))}</b>",
+                    text=subtotal_label,
                     showarrow=False,
                     xshift=14,
                     xanchor="left",
                     font=dict(size=13, color="#172033"),
+                    name="Bar subtotal",
                 )
+
+    if vertical and ladder:
+        add_cumulative_axis_labels(figure, totals, settings)
 
     axis_common = dict(
         showline=True,
@@ -1151,6 +1186,12 @@ if st.session_state.show_chart_setup:
             key="show_connectors",
             disabled=st.session_state.chart_mode != "Cost ladder",
         )
+        if st.session_state.chart_mode == "Cost ladder" and st.session_state.orientation == "Vertical":
+            st.toggle(
+                "Cumulative CAPEX on Y-axis",
+                key="show_cumulative_axis",
+                help="Shows each post-CAPEX running total in HK$M beside the Y-axis.",
+            )
         st.markdown('<div class="small-divider"></div>', unsafe_allow_html=True)
         st.button("Reset to the example", use_container_width=True, on_click=reset_example)
         st.caption("Reset replaces the current chart with the three-step cost-ladder example.")
