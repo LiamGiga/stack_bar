@@ -641,9 +641,26 @@ def place_shallow_segment_labels(
             adjusted_positions = [position + underflow for position in adjusted_positions]
 
         for label, adjusted_position in zip(labels, adjusted_positions):
+            segment_center_y = label["start"] + label["value"] / 2
+            adjusted_label_y = adjusted_position * value_range / plot_height
+            pointer_start_x = bar_index + (1 - float(settings["bar_gap"])) / 2
+            pointer_elbow_x = pointer_start_x + 0.025
+            pointer_end_x = pointer_start_x + 0.04
+            figure.add_shape(
+                type="path",
+                xref="x",
+                yref="y",
+                path=(
+                    f"M {pointer_start_x},{segment_center_y} "
+                    f"L {pointer_elbow_x},{segment_center_y} "
+                    f"L {pointer_end_x},{adjusted_label_y}"
+                ),
+                line=dict(color="#98A2B3", width=1),
+                layer="above",
+            )
             figure.add_annotation(
-                x=bar_index + (1 - float(settings["bar_gap"])) / 2 + 0.05,
-                y=label["start"] + label["value"] / 2,
+                x=pointer_start_x + 0.05,
+                y=segment_center_y,
                 xref="x",
                 yref="y",
                 text=escape(label["label"]),
