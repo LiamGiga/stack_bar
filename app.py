@@ -81,6 +81,20 @@ DEFAULT_SETTINGS = {
     "show_connectors": True,
 }
 
+LEGACY_DEFAULT_TEXT = {
+    "chart_title": {"Development cost ladder"},
+    "chart_subtitle": {"CAPEX programme and incremental net investment by scheme"},
+}
+
+
+def upgrade_legacy_default_text(settings: dict) -> dict:
+    """Replace only the original example text; preserve custom titles and subtitles."""
+    upgraded = deepcopy(settings)
+    for key, legacy_values in LEGACY_DEFAULT_TEXT.items():
+        if upgraded.get(key) in legacy_values:
+            upgraded[key] = DEFAULT_SETTINGS[key]
+    return upgraded
+
 
 def uid(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:10]}"
@@ -117,6 +131,12 @@ def ensure_state() -> None:
     for key, value in DEFAULT_SETTINGS.items():
         if key not in st.session_state:
             st.session_state[key] = st.session_state.chart_settings.get(key, value)
+    st.session_state.chart_settings = upgrade_legacy_default_text(
+        st.session_state.chart_settings
+    )
+    for key, legacy_values in LEGACY_DEFAULT_TEXT.items():
+        if st.session_state.get(key) in legacy_values:
+            st.session_state[key] = DEFAULT_SETTINGS[key]
     if "active_chart_id" not in st.session_state:
         st.session_state.active_chart_id = None
     if "save_chart_name" not in st.session_state:
@@ -429,10 +449,12 @@ def load_selected_chart() -> None:
             return
         clear_data_widget_keys()
         st.session_state.chart_data = deepcopy(record["chart_data"])
-        st.session_state.chart_settings = {
-            key: record["chart_settings"].get(key, default)
-            for key, default in DEFAULT_SETTINGS.items()
-        }
+        st.session_state.chart_settings = upgrade_legacy_default_text(
+            {
+                key: record["chart_settings"].get(key, default)
+                for key, default in DEFAULT_SETTINGS.items()
+            }
+        )
         for key in DEFAULT_SETTINGS:
             st.session_state[key] = st.session_state.chart_settings[key]
         st.session_state.active_chart_id = record["id"]
