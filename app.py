@@ -504,8 +504,8 @@ def contrasting_text(hex_color: str) -> str:
     return "#172033" if luminance > 0.42 else "#FFFFFF"
 
 
-def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
-    """Build one colour-key group per bar with optional three-line descriptions."""
+def prepare_grouped_legends(data: dict, settings: dict) -> tuple[list[dict], int]:
+    """Build per-bar colour keys with segment values and optional descriptions."""
     groups = []
     tallest_group = 0
     line_height = 17
@@ -517,6 +517,8 @@ def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
         longest_line = 0
         for segment in reversed(bar["segments"]):
             label = segment["label"].strip() or "Untitled segment"
+            value_label = format_value(float(segment["value"]), settings)
+            legend_label = f"{label}, {value_label}"
             description_lines = [
                 line.strip()
                 for line in segment.get("description", "").splitlines()[:3]
@@ -524,10 +526,10 @@ def prepare_grouped_legends(data: dict) -> tuple[list[dict], int]:
             ]
             longest_line = max(
                 longest_line,
-                len(label),
+                len(legend_label),
                 *(len(line) for line in description_lines),
             )
-            legend_text = escape(label)
+            legend_text = escape(legend_label)
             if description_lines:
                 description_text = "<br>".join(escape(line) for line in description_lines)
                 legend_text += (
@@ -735,7 +737,7 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
     ladder = settings.get("chart_mode", "Stacked bars") == "Cost ladder"
     grouped_legend = bool(settings["show_legend"] and vertical)
     legend_groups, tallest_legend_group = (
-        prepare_grouped_legends(data) if grouped_legend else ([], 0)
+        prepare_grouped_legends(data, settings) if grouped_legend else ([], 0)
     )
     legend_start = 50 + (24 if settings["x_axis_title"].strip() else 0)
     seen_labels: set[str] = set()
@@ -790,9 +792,9 @@ def build_figure(data: dict, settings: dict, height: int = 560, transparent: boo
             if ladder:
                 hover_template += f"<br>Total cost: {escape(format_value(segment_running_total, settings))}"
             hover_template += "<extra></extra>"
-            legend_name = segment_name
+            legend_name = f"{segment_name}, {hover_value}"
             if len(colours_by_label[segment_name]) > 1:
-                legend_name = f"{segment_name} · {bar_name}"
+                legend_name = f"{segment_name} · {bar_name}, {hover_value}"
             common = dict(
                 name=legend_name,
                 legendgroup=legend_name,
